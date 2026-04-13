@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { ethers } from "ethers";
+import { TldParser } from "@onsol/tldparser"; // SDK para resolver nombres
 
 declare global {
   interface Window {
@@ -22,11 +23,38 @@ export default function Home() {
   const [amount, setAmount] = useState("");
   const [divideMode, setDivideMode] = useState(false);
 
-  const provider = new ethers.JsonRpcProvider("https://testnet-rpc.monad.xyz");
+  const provider = new ethers.JsonRpcProvider("https://mainnet-rpc.monad.xyz");
 
-  // ✅ Ensure MetaMask is on Monad Testnet
+  // ✅ Resolver dominios (.mon, .chog, etc.)
+  const resolver = new TldParser({
+    network: {
+      chainId: 10143, // Monad Mainnet
+      name: "Monad Mainnet",
+      rpcUrl: "https://mainnet-rpc.monad.xyz",
+    },
+  });
+
+  // ✅ Resuelve dominio si es necesario
+  async function resolveIfNeeded(input: string): Promise<string> {
+    if (ethers.isAddress(input)) return input;
+
+    try {
+      const result = await resolver.getOwnerFromDomainTld(input);
+      const owner = result?.owner;
+
+      if (!owner || owner === ethers.ZeroAddress)
+        throw new Error("Domain not found");
+
+      return owner;
+    } catch (err) {
+      console.warn(`⚠️ Could not resolve domain ${input}:`, err);
+      throw new Error(`Cannot resolve domain: ${input}`);
+    }
+  }
+
+  // ✅ Verifica que MetaMask esté en Monad Mainnet
   const ensureMonadNetwork = async () => {
-    const targetChainId = "0x279f"; // 20143 in hex
+    const targetChainId = "0x27af"; // 10143 en hexadecimal
     try {
       const currentChain = await window.ethereum.request({
         method: "eth_chainId",
@@ -44,14 +72,14 @@ export default function Home() {
               params: [
                 {
                   chainId: targetChainId,
-                  chainName: "Monad Testnet",
-                  rpcUrls: ["https://testnet-rpc.monad.xyz"],
+                  chainName: "Monad Mainnet",
+                  rpcUrls: ["https://mainnet-rpc.monad.xyz"],
                   nativeCurrency: {
                     name: "Monad",
                     symbol: "MON",
                     decimals: 18,
                   },
-                  blockExplorerUrls: ["https://testnet.monadscan.io"],
+                  blockExplorerUrls: ["https://monadscan.io"],
                 },
               ],
             });
@@ -60,12 +88,12 @@ export default function Home() {
       }
     } catch (err) {
       console.error("❌ Error ensuring Monad network:", err);
-      alert("Could not switch to Monad Testnet. Please check MetaMask.");
+      alert("Could not switch to Monad Mainnet. Please check MetaMask.");
       throw err;
     }
   };
 
-  // 💫 Balance animation
+  // 💫 Animación del balance
   useEffect(() => {
     if (balance === null) return;
     let start = 0;
@@ -86,14 +114,14 @@ export default function Home() {
     return () => clearInterval(interval);
   }, [balance]);
 
-  // 🔗 Connect MetaMask
+  // 🔗 Conectar MetaMask
   const connectWallet = async () => {
     if (!window.ethereum) return alert("Please install MetaMask first.");
     try {
-      await ensureMonadNetwork(); // 👈 enforce correct network
+      await ensureMonadNetwork();
 
       const browserProvider = new ethers.BrowserProvider(window.ethereum);
-      await browserProvider.send("eth_requestAccounts", []); // trigger MetaMask popup
+      await browserProvider.send("eth_requestAccounts", []);
       const signer = await browserProvider.getSigner();
       const address = await signer.getAddress();
 
@@ -106,18 +134,21 @@ export default function Home() {
     }
   };
 
-  // 📊 Get wallet data
+  // 📊 Obtener balance y transacciones
   const getBalance = async () => {
     if (!wallet) return alert("Please paste or connect a wallet address first.");
     try {
       setLoading(true);
-      const balanceWei = await provider.getBalance(wallet);
+
+      const resolved = await resolveIfNeeded(wallet);
+
+      const balanceWei = await provider.getBalance(resolved);
       const balanceEth = parseFloat(ethers.formatEther(balanceWei));
       setBalance(balanceEth);
 
-      const txCnt = await provider.getTransactionCount(wallet);
+      const txCnt = await provider.getTransactionCount(resolved);
       setTxCount(txCnt);
-      setLastTxDate("Unavailable on testnet");
+      setLastTxDate("Unavailable on mainnet");
     } catch (err: any) {
       console.error(err);
       alert(`Error fetching data: ${err.message}`);
@@ -126,7 +157,7 @@ export default function Home() {
     }
   };
 
-  // 🚀 Send MON to multiple addresses
+  // 🚀 Enviar MON a múltiples direcciones o dominios
   const handleSend = async () => {
     if (!connectedWallet) return alert("Connect your wallet first!");
     if (!amount || parseFloat(amount) <= 0) return alert("Enter a valid amount");
@@ -136,10 +167,6 @@ export default function Home() {
       .split(/\s|,|\n/)
       .map((a) => a.trim())
       .filter((a) => a.length > 0);
-
-    const invalid = recipients.filter((a) => !ethers.isAddress(a));
-    if (invalid.length > 0)
-      return alert(`❌ Invalid addresses:\n${invalid.join("\n")}`);
 
     const totalAmount = parseFloat(amount);
     const perWalletAmount = divideMode
@@ -158,19 +185,20 @@ export default function Home() {
       return;
 
     try {
-      await ensureMonadNetwork(); // 👈 ensure network before sending
+      await ensureMonadNetwork();
       const browserProvider = new ethers.BrowserProvider(window.ethereum);
       const signer = await browserProvider.getSigner();
 
-      for (const to of recipients) {
+      for (const input of recipients) {
+        const to = await resolveIfNeeded(input);
         const tx = await signer.sendTransaction({
           to,
           value: ethers.parseEther(perWalletAmount),
         });
-        console.log(`✅ Sent to ${to}: ${tx.hash}`);
+        console.log(`✅ Sent to ${input} (${to}): ${tx.hash}`);
       }
 
-      alert(`🚀 Successfully sent MON to ${recipients.length} addresses!`);
+      alert(`🚀 Successfully sent MON to ${recipients.length} recipients!`);
     } catch (err: any) {
       console.error("TX Error:", err);
       alert(`❌ Transaction failed: ${err.message}`);
@@ -179,7 +207,7 @@ export default function Home() {
 
   const getDynamicMessage = () => {
     if (balance === null) return "";
-    if (balance === 0) return "0 MON? Go grab some from the faucet 🪙";
+    if (balance === 0) return "0 MON? Time to load up on Monad! 💰";
     if (balance < 100) return "Not bad, but you can always stack a bit more 💪";
     return "Whale mode activated 🐋 Keep stacking MON!";
   };
@@ -201,7 +229,7 @@ export default function Home() {
         Monad Wallet Tool
       </h1>
       <p className="text-sm opacity-80 mb-6 text-center">
-        A simple tool to view wallet info and send MON to multiple addresses 
+        View wallet info and send MON to multiple addresses or domain names (.mon, .chog)
       </p>
 
       <div
@@ -220,7 +248,7 @@ export default function Home() {
 
         <input
           type="text"
-          placeholder="Paste wallet address (0x...)"
+          placeholder="Paste wallet address or domain (0x... or hunter.mon)"
           value={wallet}
           onChange={(e) => setWallet(e.target.value)}
           className={`p-3 w-full rounded-xl mb-4 focus:outline-none focus:ring-2 focus:ring-[#836EF9] ${
@@ -251,7 +279,7 @@ export default function Home() {
               Send MON
             </h2>
             <textarea
-              placeholder="Paste wallet addresses (one per line)"
+              placeholder="Enter wallet addresses or domains (one per line)"
               value={addresses}
               onChange={(e) => setAddresses(e.target.value)}
               className={`w-full p-3 rounded-lg text-sm h-24 resize-none focus:outline-none focus:ring-2 focus:ring-[#836EF9] ${
@@ -297,7 +325,7 @@ export default function Home() {
       </div>
 
       <footer className="mt-10 text-sm opacity-60">
-        Built with ❤️ for Monad Testnet
+        Built with ❤️ for Monad Mainnet
       </footer>
     </main>
   );
